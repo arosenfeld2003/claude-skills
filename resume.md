@@ -1,88 +1,93 @@
 Load context from the most recent chat session in this project.
 
-Please follow this workflow:
+## 1. Find Session Index
 
-## 1. Find the Session File
-
-Use this simplified approach to avoid shell parsing issues:
+Claude Code stores session metadata in `~/.claude/projects/`. The directory name is the project path with `/` replaced by `-`.
 
 ```bash
-# Step 1: Transform current directory path to Claude projects format
-pwd | tr '/' '-' | tr '_' '-' | sed 's/^-//' > /tmp/claude_project_dir.txt
+# Transform current directory to Claude's project directory format
+PROJECT_DIR="$HOME/.claude/projects/-$(pwd | sed 's|^/||' | tr '/' '-')"
+echo "Looking for sessions in: $PROJECT_DIR"
 
-# Step 2: Construct the session directory path and find most recent session
-echo "/Users/alexrosenfeld/.claude/projects/-$(cat /tmp/claude_project_dir.txt)" | xargs ls -t 2>/dev/null | grep -v agent | grep '\.jsonl$' | head -1 > /tmp/claude_session_file.txt
-
-# Step 3: Get full path to session file
-SESSION_FILE="/Users/alexrosenfeld/.claude/projects/-$(cat /tmp/claude_project_dir.txt)/$(cat /tmp/claude_session_file.txt)"
-echo "$SESSION_FILE" > /tmp/claude_session_path.txt
+# Check if sessions-index.json exists
+if [ -f "$PROJECT_DIR/sessions-index.json" ]; then
+    cat "$PROJECT_DIR/sessions-index.json"
+else
+    echo "No session index found"
+fi
 ```
 
-**Important:** If any step fails (empty file, file not found), explain that no previous session was found for this project and skip the remaining steps.
+If no session index exists, skip to Step 3 (Git State) and work from project state only.
 
-## 2. Extract Session Context
+## 2. Parse Session Context
 
-Read the session file efficiently:
+From `sessions-index.json`, extract the most recent session (highest `modified` timestamp):
+- **summary**: What the session was about (the intent)
+- **firstPrompt**: What the user originally asked
+- **modified**: When the session ended
+- **messageCount**: How much work happened
+
+This tells us what we were *trying* to do. Git tells us what *actually* happened.
+
+## 3. Git State (Source of Truth)
+
+Run these commands to understand the actual codebase state:
 
 ```bash
-# Get the summary line (appears near the beginning)
-grep '"type":"summary"' "$(cat /tmp/claude_session_path.txt)" | head -1
+# Current branch
+git branch --show-current 2>/dev/null || echo "Not a git repo"
 
-# Get the last 20 lines to see recent activity
-tail -20 "$(cat /tmp/claude_session_path.txt)"
+# Uncommitted changes (IMPORTANT - may be work from last session)
+git status --short 2>/dev/null
+
+# Stashed work (often forgotten between sessions)
+git stash list 2>/dev/null
+
+# Recent commits (what was actually saved)
+git log --oneline -5 2>/dev/null
 ```
 
-**Token-efficient approach:** Instead of parsing the entire JSON, just:
-- Extract the summary field to understand the overall work
-- Look at the last few lines to see the most recent activity
-- Read any files mentioned in recent activity to understand current state
+**Highlight uncommitted work prominently.** This is likely unfinished work from the last session that was never committed.
 
-## 3. Understand Current State
+## 4. Detect State Mismatch
 
-Rather than trying to parse conversation history, check the current git state:
+Compare session context vs git reality:
+- If session summary mentions work but git shows no recent commits → work may be uncommitted or lost
+- If uncommitted changes exist → likely continuation of last session's work
+- If stash exists → forgotten work that should be reviewed
 
-```bash
-# What's the current branch?
-git branch --show-current
+## 5. Present Summary
 
-# Any recent commits?
-git log --oneline -5
+Format the output clearly:
 
-# Any uncommitted changes?
-git status --short
+```
+## Last Session
+Summary: [from sessions-index.json]
+When: [modified timestamp, human readable]
+Messages: [messageCount]
+
+## Current Git State
+Branch: [branch name]
+Last commit: [most recent commit message]
+
+## Uncommitted Work ⚠️
+[List any uncommitted files - this is likely work in progress]
+
+## Stashed Work
+[List any stashes - these are often forgotten]
+
+## Ready to Continue
+Based on [session intent] and [current state], suggested next steps:
+- [actionable item based on uncommitted work or session context]
 ```
 
-This gives you concrete, current state information that's more reliable than trying to reconstruct it from conversation logs.
+## 6. Offer to Continue
 
-## 4. Read Key Project Files
-
-Based on the project type, read relevant files to understand context:
-- Check for `README.md`, `dev_plan.txt`, or similar documentation
-- Look at recently modified files: `ls -lt | head -10`
-- Read test files to understand what's working
-
-## 5. Summarize and Offer to Continue
-
-Provide a concise summary covering:
-- **Project**: What repository/project this is
-- **Recent work**: Based on git history and file states (NOT reconstructed from chat logs)
-- **Current state**: What files exist, what tests pass, what's uncommitted
-- **Suggested next steps**: Based on dev plans or obvious TODOs in code
-
-Ask: "Would you like to continue where we left off?"
+Ask: "Would you like to continue where we left off, or start fresh?"
 
 ## Key Principles
 
-1. **Favor current state over chat history** - Git commits, file contents, and test results are more reliable than parsing conversation logs
-2. **Be token-efficient** - Don't parse large JSON files line by line; use grep to extract specific fields
-3. **Handle failures gracefully** - If session files aren't found, that's okay—just start fresh with current project state
-4. **Stay in project directory** - All git commands assume you're in the right directory already
-
-## Troubleshooting
-
-If commands fail:
-- **"No such file or directory"**: No previous session exists for this project, skip to analyzing current state
-- **Empty grep results**: Session file exists but has no summary yet, just note this and focus on current state
-- **Git errors**: Not in a git repository, skip git commands and just read project files
-
-Be concise but capture the essential context.
+1. **Session = intent, Git = reality** - The session tells us what we wanted to do; git tells us what actually exists
+2. **Uncommitted work is gold** - Always surface uncommitted changes prominently; this is likely the most relevant context
+3. **Fail gracefully** - If no session index exists, just present git state
+4. **Be actionable** - End with concrete next steps, not just a status dump
